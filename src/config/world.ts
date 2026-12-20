@@ -32,6 +32,24 @@ export const WORLD = {
   /** Elevation (terrain y) where trees thin out to nothing. */
   treeLine: 520,
 
+  /**
+   * The run the player grooms: a straight strip up the fall line in the middle of the bowl, walled
+   * by trees. 400 m × 45 m is about what a groomer can cover in a few minutes at up to 25 km/h.
+   */
+  playRun: {
+    /** Centreline x and bottom z, m. Chosen where the hill averages about 10°. */
+    x: 0,
+    zBottom: -200,
+    length: 400,
+    width: 45,
+    /**
+     * Relative steepness from bottom to top at evenly spaced points. The run drops as much as the
+     * hill does over its length; these values only share that drop out into flatter benches and
+     * steeper pitches. Groomed pistes top out near 30° (black-run steepness).
+     */
+    steepness: [0.2, 0.25, 1.4, 2.7, 1.9, 0.35, 0.25, 0.8, 2.8, 2.5, 0.6, 0.3],
+  },
+
   sun: {
     /** Degrees above the horizon. */
     elevation: 28,

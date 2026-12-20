@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { GRAVITY, SURFACES } from "../src/config/physics";
 import { SNOWCAT, suspensionRates } from "../src/config/snowcat";
-import { contactForce, suspensionForce, trackDriveLimit, trackSpeeds } from "../src/vehicle/trackModel";
+import { DRIVE_KEYS, keyboardTargets, moveStick } from "../src/core/Input";
+import { contactForce, shovelResistance, slewToward, suspensionForce, trackCommand, trackDriveLimit } from "../src/vehicle/trackModel";
 
 const D = SNOWCAT.drive;
 
@@ -100,15 +101,69 @@ describe("drive", () => {
     expect(trackDriveLimit(D.maxTractiveForce, SNOWCAT.engine.power, D.maxSpeedForward) * 2).toBeLessThan(climbForce);
   });
 
-  it("counter-rotates the tracks to pivot when steering with the stick centred", () => {
-    const s = trackSpeeds(0, 1, D.maxSpeedForward, D.maxSpeedReverse, D.maxSteerSpeed);
-    expect(s.left).toBeCloseTo(-s.right);
-    expect(s.left).toBeGreaterThan(0);
+  it("tops out at 25 km/h forward", () => {
+    expect(trackCommand(1, D.maxSpeedForward, D.maxSpeedReverse) * 3.6).toBeCloseTo(25, 6);
+    expect(trackCommand(2, D.maxSpeedForward, D.maxSpeedReverse) * 3.6).toBeCloseTo(25, 6);
+    expect(trackCommand(-1, D.maxSpeedForward, D.maxSpeedReverse)).toBeCloseTo(-D.maxSpeedReverse);
+  });
+});
+
+/** Throttle sticks and track commands after holding `keys` for `seconds`, starting from rest. */
+function drive(keys: string[], seconds: number, start = { left: 0, right: 0, cmdLeft: 0, cmdRight: 0 }) {
+  const s = { ...start };
+  const dt = 1 / 120;
+  const held = new Set(keys);
+  for (let t = 0; t < seconds; t += dt) {
+    const target = keyboardTargets((c) => held.has(c));
+    s.left = moveStick(s.left, target.left, dt);
+    s.right = moveStick(s.right, target.right, dt);
+    s.cmdLeft = slewToward(s.cmdLeft, trackCommand(s.left, D.maxSpeedForward, D.maxSpeedReverse), D.commandSlew, dt);
+    s.cmdRight = slewToward(s.cmdRight, trackCommand(s.right, D.maxSpeedForward, D.maxSpeedReverse), D.commandSlew, dt);
+  }
+  return s;
+}
+
+describe("throttles", () => {
+  const K = DRIVE_KEYS;
+
+  it("drive each track from its own keys", () => {
+    expect(drive([K.leftForward], 3)).toMatchObject({ cmdRight: 0 });
+    expect(drive([K.leftForward], 3).cmdLeft).toBeCloseTo(D.maxSpeedForward);
+    expect(drive([K.rightForward], 3).cmdLeft).toBe(0);
+    expect(drive([K.rightForward], 3).cmdRight).toBeCloseTo(D.maxSpeedForward);
+    expect(drive([K.leftBack], 3).cmdLeft).toBeCloseTo(-D.maxSpeedReverse);
+    expect(drive([K.rightBack], 3).cmdRight).toBeCloseTo(-D.maxSpeedReverse);
   });
 
-  it("never commands a track beyond top speed", () => {
-    const s = trackSpeeds(1, 1, D.maxSpeedForward, D.maxSpeedReverse, D.maxSteerSpeed);
-    expect(Math.max(Math.abs(s.left), Math.abs(s.right))).toBeCloseTo(D.maxSpeedForward);
-    expect(s.left).toBeGreaterThan(s.right);
+  it("drive straight with both forward and pivot with opposite keys", () => {
+    const straight = drive([K.leftForward, K.rightForward], 3);
+    expect(straight.cmdLeft).toBeCloseTo(straight.cmdRight);
+    const pivot = drive([K.leftForward, K.rightBack], 3);
+    expect(pivot.cmdLeft).toBeGreaterThan(0);
+    expect(pivot.cmdRight).toBeLessThan(0);
+  });
+
+  it("ramp the track down to a stop when the key is released", () => {
+    const moving = drive([K.leftForward, K.rightForward], 3);
+    const shortly = drive([], 0.25, moving);
+    expect(shortly.cmdLeft).toBeGreaterThan(0.5); // not instant
+    const later = drive([], 3, moving);
+    expect(later.left).toBe(0);
+    expect(later.cmdLeft).toBe(0);
+    expect(later.cmdRight).toBe(0);
+  });
+
+  it("move the shovel switch with W and S", () => {
+    expect(keyboardTargets((c) => c === K.shovelUp).shovel).toBe(1);
+    expect(keyboardTargets((c) => c === K.shovelDown).shovel).toBe(-1);
+  });
+});
+
+describe("shovel load", () => {
+  it("opposes motion in proportion to the load and vanishes at rest", () => {
+    expect(shovelResistance(1000, 3, 0.5, GRAVITY)).toBeCloseTo(-0.5 * 1000 * GRAVITY, 0);
+    expect(shovelResistance(2000, 3, 0.5, GRAVITY)).toBeCloseTo(2 * shovelResistance(1000, 3, 0.5, GRAVITY), 6);
+    expect(shovelResistance(2000, -3, 0.5, GRAVITY)).toBeGreaterThan(0);
+    expect(shovelResistance(2000, 0, 0.5, GRAVITY)).toBeCloseTo(0, 9);
   });
 });

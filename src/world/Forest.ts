@@ -6,6 +6,7 @@ import {
   PBRMaterial,
   PhysicsBody,
   PhysicsMotionType,
+  PhysicsShapeBox,
   PhysicsShapeContainer,
   PhysicsShapeCylinder,
   Quaternion,
@@ -17,10 +18,20 @@ import {
 import { Layers } from "../config/physics";
 import { WORLD } from "../config/world";
 import { createRng, createSimplex2D, smoothstep } from "../util/noise";
-import type { TerrainData } from "./terrainData";
+import type { PlayRun, TerrainData } from "./terrainData";
+
+/** Distances of the two staggered rows of wall trees from the play run's edge, m. */
+const WALL_ROWS = [3.5, 7] as const;
+const WALL_SPACING = 3.2;
+/** The fence collider runs this far outside the run's edge, m. */
+const FENCE_OFFSET = 1.5;
+const FENCE_HEIGHT = 3.5;
+const FENCE_SEGMENT = 8;
 
 /**
  * Snow-loaded conifers placed off-trail, with trunk colliders so the cat stops when it hits one.
+ * The play run is closed in by a wall of trees down both sides and across the top and bottom,
+ * with a continuous fence collider just inside it so the cat cannot squeeze between trunks.
  *
  * The tree mesh is a procedural stand-in. Drop a real model at public/assets/models/conifer.glb
  * and swap `buildConifer` for a loader to raise fidelity; placement and colliders stay the same.
@@ -32,6 +43,7 @@ export class Forest {
   constructor(scene: Scene, terrain: TerrainData, targetCount: number) {
     this.mesh = buildConifer(scene);
     const placements = placeTrees(terrain, targetCount);
+    if (terrain.playRun) placements.push(...wallTrees(terrain, terrain.playRun));
     this.count = placements.length;
 
     const matrices = new Float32Array(placements.length * 16);
@@ -56,9 +68,58 @@ export class Forest {
     for (const p of placements) {
       container.addChild(trunk, new Vector3(p.x, p.y - 0.5, p.z), Quaternion.Identity(), new Vector3(p.scale, p.scale, p.scale));
     }
+    if (terrain.playRun) addFence(scene, terrain, terrain.playRun, container);
     container.filterMembershipMask = Layers.OBSTACLE;
     body.shape = container;
   }
+}
+
+/** Two staggered rows of trees down each side of the play run and across its top and bottom. */
+function wallTrees(terrain: TerrainData, run: PlayRun): TreePlacement[] {
+  const rng = createRng(WORLD.seed ^ 0x3a11);
+  const out: TreePlacement[] = [];
+  const place = (x: number, z: number) => {
+    const scale = 0.75 + rng() * 0.4;
+    out.push({ x, y: terrain.heightAt(x, z), z, scale, stretch: 0.9 + rng() * 0.3, yaw: rng() * Math.PI * 2, lean: (rng() - 0.5) * 0.05 });
+  };
+  WALL_ROWS.forEach((offset, row) => {
+    const shift = row * WALL_SPACING * 0.5;
+    const outer = run.halfWidth + offset;
+    for (let z = run.zBottom - offset + shift; z <= run.zTop + offset; z += WALL_SPACING) {
+      for (const side of [-1, 1]) place(run.x + side * outer + (rng() - 0.5) * 0.8, z + (rng() - 0.5) * 0.8);
+    }
+    for (let x = -outer + WALL_SPACING + shift; x < outer - 0.5; x += WALL_SPACING) {
+      place(run.x + x + (rng() - 0.5) * 0.8, run.zBottom - offset - 1 + (rng() - 0.5) * 0.8);
+      place(run.x + x + (rng() - 0.5) * 0.8, run.zTop + offset + 1 + (rng() - 0.5) * 0.8);
+    }
+  });
+  return out;
+}
+
+/**
+ * Invisible fence just inside the tree wall: box segments that follow the ground down both
+ * sides, plus one across each end. Trunks alone leave gaps a 4 m machine might find.
+ */
+function addFence(scene: Scene, terrain: TerrainData, run: PlayRun, container: PhysicsShapeContainer): void {
+  const add = (a: Vector3, b: Vector3, thickness: number) => {
+    const dir = b.subtract(a);
+    const length = dir.length();
+    const shape = new PhysicsShapeBox(Vector3.Zero(), Quaternion.Identity(), new Vector3(thickness, FENCE_HEIGHT, length + 0.6), scene);
+    shape.filterMembershipMask = Layers.OBSTACLE;
+    shape.material = { friction: 0.4, restitution: 0.05 };
+    const centre = a.add(b).scaleInPlace(0.5);
+    centre.y += FENCE_HEIGHT / 2 - 0.5;
+    container.addChild(shape, centre, Quaternion.FromLookDirectionLH(dir.normalize(), Vector3.Up()));
+  };
+  const zBottom = run.zBottom - FENCE_OFFSET - 2;
+  const zTop = run.zTop + FENCE_OFFSET + 2;
+  const halfX = run.halfWidth + FENCE_OFFSET;
+  const at = (x: number, z: number) => new Vector3(x, terrain.heightAt(x, z), z);
+  for (const side of [-1, 1]) {
+    const x = run.x + side * halfX;
+    for (let z = zBottom; z < zTop; z += FENCE_SEGMENT) add(at(x, z), at(x, Math.min(z + FENCE_SEGMENT, zTop)), 0.6);
+  }
+  for (const z of [zBottom, zTop]) add(at(run.x - halfX, z), at(run.x + halfX, z), 0.6);
 }
 
 interface TreePlacement {

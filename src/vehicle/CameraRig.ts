@@ -16,7 +16,8 @@ export class CameraRig {
   private readonly scene: Scene;
   private readonly vehicle: TransformNode;
   private yaw = 0;
-  private pitch = 0.08;
+  /** Looking a little down, so the shovel and the controls at the bottom of the view show. */
+  private pitch = 0.2;
   private readonly eye = new Vector3(SNOWCAT.driverEye.x, SNOWCAT.driverEye.y, SNOWCAT.driverEye.z);
   private readonly sway = new Vector3();
   private readonly lastVel = new Vector3();

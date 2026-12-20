@@ -12,15 +12,19 @@ import {
 import HavokPhysics from "@babylonjs/havok";
 import havokWasmUrl from "@babylonjs/havok/lib/esm/HavokPhysics.wasm?url";
 import { EngineAudio } from "../audio/EngineAudio";
+import { DIFFICULTIES, GAME, SUN_PATH, readSunsetOverride, type Difficulty, type DifficultyId } from "../config/game";
 import { GRAVITY, PHYSICS_DT, PHYSICS_HZ } from "../config/physics";
 import { QUALITY_PRESETS, WORLD, readQuality } from "../config/world";
-import { FreeRoam, StoryDirector } from "../story/Story";
+import { GroomingStory } from "../story/Story";
 import { Hud } from "../ui/Hud";
+import { Screens } from "../ui/Screens";
 import { CameraRig } from "../vehicle/CameraRig";
 import { SnowCat } from "../vehicle/SnowCat";
+import { DayCycle } from "../world/DayCycle";
 import { Environment } from "../world/Environment";
 import { Forest } from "../world/Forest";
 import { Props } from "../world/Props";
+import { SnowSurface } from "../world/SnowSurface";
 import { Terrain } from "../world/Terrain";
 import { TerrainData } from "../world/terrainData";
 import { Weather } from "../world/Weather";
@@ -36,7 +40,8 @@ const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()
  * Owns the engine, scene and every system, and runs the frame loop.
  *
  * Frame order: read input → vehicle controls → scene.render() (which runs the fixed-rate
- * physics steps, each preceded by the vehicle's force calculation) → cameras, audio, HUD.
+ * physics steps, each preceded by the vehicle's force and shovel step) → cameras, audio, clock,
+ * snow mesh and score, story, HUD.
  */
 export class Game {
   private constructor(
@@ -48,10 +53,13 @@ export class Game {
     readonly cameras: CameraRig,
     readonly env: Environment,
     readonly terrain: TerrainData,
+    readonly snow: SnowSurface,
+    readonly clock: DayCycle,
     readonly weather: Weather,
     readonly hud: Hud,
+    readonly screens: Screens,
     readonly audio: EngineAudio,
-    readonly story: StoryDirector,
+    readonly story: GroomingStory,
   ) {}
 
   static async create(canvas: HTMLCanvasElement, status: StatusFn): Promise<Game> {
@@ -80,6 +88,7 @@ export class Game {
       samples: quality.terrainSamples,
       relief: WORLD.relief,
       rockSlopeDeg: WORLD.rockSlopeDeg,
+      playRun: WORLD.playRun,
     });
 
     status("Lighting the sky…");
@@ -95,37 +104,69 @@ export class Game {
     const props = new Props(scene, terrainData);
     props.casters.forEach((m) => env.addShadowCaster(m));
 
+    status("Piling up snow…");
+    await nextFrame();
+    const snow = new SnowSurface(scene, terrainData, terrainData.playRun!, terrain.mesh.material!);
+    snow.chunks.forEach((m) => env.addShadowCaster(m, false));
+
     status("Fuelling the snowcat…");
     await nextFrame();
     const events = new EventBus();
-    const base = terrainData.base;
-    const spawn = { position: new Vector3(base.x, base.y + 0.3, base.z), yaw: 0 };
-    const snowcat = new SnowCat(scene, terrainData, events, spawn);
+    const snowcat = new SnowCat(scene, terrainData, events);
+    snowcat.attachSnow(snow.field);
+    snowcat.resetToSpawn("new-run");
     snowcat.model.meshes.forEach((m) => env.addShadowCaster(m, false));
 
     const cameras = new CameraRig(scene, snowcat.root, canvas);
-    createPostProcessing(scene, cameras, quality.msaaSamples);
+    const post = createPostProcessing(scene, cameras, quality.msaaSamples);
 
     const input = new Input(canvas);
     const hud = new Hud();
     const audio = new EngineAudio();
     const weather = new Weather(scene);
-    const story = new StoryDirector({ events, snowcat, terrain: terrainData }, [FreeRoam]);
+    const clock = new DayCycle(env, events);
+    clock.imaging = post.imageProcessing;
+    clock.reset();
+
+    const custom = readSunsetOverride();
+    const difficulties: Difficulty[] = [...DIFFICULTIES];
+    if (custom) difficulties.push({ id: "custom", label: "Custom", sunsetSeconds: custom });
+    const initial: DifficultyId = custom ? "custom" : "normal";
+    const screens = new Screens(events, difficulties, GAME.smoothTarget);
+
+    const story = new GroomingStory(
+      {
+        events,
+        telemetry: snowcat.telemetry,
+        clock,
+        difficulties,
+        smoothFraction: () => snow.smoothFraction,
+        resetRun: () => {
+          snow.reset();
+          snowcat.resetToSpawn("new-run");
+          snowcat.model.setHeadlights(false);
+          clock.reset();
+          input.clearPressed();
+        },
+        setControlsEnabled: (on) => (input.enabled = on),
+      },
+      initial,
+    );
 
     events.on("story:message", ({ text, seconds }) => hud.showMessage(text, seconds));
-    events.on("vehicle:rollover", () => hud.showMessage("Rolled over. Press T to recover at the base.", 6));
-    events.on("vehicle:reset", ({ reason }) => {
-      if (reason === "out-of-bounds") hud.showMessage("Left the ski area. Back to the base.");
-    });
-    events.on("tiller:toggled", ({ on }) => hud.showMessage(on ? "Tiller engaged" : "Tiller off", 1.5));
+    events.on("vehicle:rollover", () => hud.showMessage("Rolled over. Press T to go back to the bottom of the run.", 6));
     canvas.addEventListener("click", () => audio.start());
+    window.addEventListener("pointerdown", () => audio.start());
     window.addEventListener("resize", () => engine.resize());
 
     status("Ready");
     await scene.whenReadyAsync();
-    console.info(`[snow] terrain ${quality.terrainSamples}² samples, ${forest.count} trees`);
+    console.info(
+      `[snow] terrain ${quality.terrainSamples}² samples, ${forest.count} trees, ${snow.mounds.length} mounds, ` +
+        `run ${WORLD.playRun.length} × ${WORLD.playRun.width} m, ${(snow.smoothFraction * 100).toFixed(1)}% smooth at start`,
+    );
 
-    const game = new Game(engine, scene, events, input, snowcat, cameras, env, terrainData, weather, hud, audio, story);
+    const game = new Game(engine, scene, events, input, snowcat, cameras, env, terrainData, snow, clock, weather, hud, screens, audio, story);
     story.begin();
     return game;
   }
@@ -134,7 +175,8 @@ export class Game {
     let fps = 60;
     this.engine.runRenderLoop(() => {
       const dt = Math.min(this.engine.getDeltaTime() / 1000, 0.1);
-      fps += (this.engine.getFps() - fps) * 0.05;
+      const measured = this.engine.getFps();
+      if (Number.isFinite(measured)) fps += (measured - fps) * 0.05;
       this.handleActions();
       this.input.update(dt);
       this.snowcat.setControls(this.input.controls);
@@ -146,28 +188,37 @@ export class Game {
       this.cameras.update(dt, this.input.takeLook(), this.snowcat.body.getLinearVelocity(), t.rpm);
       this.weather.update(this.scene.activeCamera!);
       this.audio.update(t.rpm, t.engineLoad, t.speed);
-      this.story.update(dt);
-      this.hud.update(t, fps, this.input.pointerLocked);
+      this.clock.update(dt);
+      this.snow.update(dt);
+      this.story.update();
+      const playing = this.story.phase === "grooming" || this.story.phase === "dusk";
+      this.hud.update(t, {
+        playing,
+        phase: this.clock.phase,
+        toSunset: this.clock.toSunset,
+        duskLeft: this.clock.duskLeft,
+        sunElevation: this.clock.sunElevation,
+        startElevation: SUN_PATH.startElevation,
+        smooth: this.snow.smoothFraction,
+        target: this.story.target,
+        fps,
+        pointerLocked: this.input.pointerLocked,
+        headlights: this.snowcat.model.headlightsOn,
+      });
     });
   }
 
   private handleActions(): void {
     const i = this.input;
-    if (i.consume("toggleTiller")) this.snowcat.toggleTiller();
+    const playing = this.story.phase === "grooming" || this.story.phase === "dusk";
     if (i.consume("toggleCamera")) this.cameras.toggle();
     if (i.consume("help")) this.hud.toggleHelp();
-    if (i.consume("toggleLights")) {
-      const on = !this.snowcat.model.headlights[0].isEnabled();
-      this.snowcat.model.setHeadlights(on);
-    }
+    if (i.consume("toggleLights")) this.snowcat.model.setHeadlights(!this.snowcat.model.headlightsOn);
     if (i.consume("cycleSnowfall")) {
       const level = this.weather.cycle();
       this.hud.showMessage(level === 0 ? "Snowfall: none" : `Snowfall: ${Math.round(level * 100)}%`, 1.5);
     }
-    if (i.consume("reset")) {
-      const b = this.terrain.base;
-      this.snowcat.reset(new Vector3(b.x, b.y + 0.3, b.z), 0);
-    }
+    if (i.consume("reset") && playing) this.snowcat.resetToSpawn();
     if (i.consume("inspector")) {
       if (this.scene.debugLayer.isVisible()) this.scene.debugLayer.hide();
       else void this.scene.debugLayer.show({ overlay: true });

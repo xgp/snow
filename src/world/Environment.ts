@@ -15,6 +15,15 @@ import {
 import { SkyMaterial } from "@babylonjs/materials";
 import type { QualityPreset } from "../config/world";
 import { WORLD } from "../config/world";
+import { lerp, smoothstep } from "../util/noise";
+import { daylight, type Daylight } from "./sunPath";
+
+/** The sun's brightness in WORLD.sun.intensity was set for its elevation there. */
+const REFERENCE_SUN_LEVEL = daylight(WORLD.sun.elevation).sunLevel;
+/** Fog and horizon colour in deep dusk. */
+const DUSK_FOG = new Color3(0.05, 0.06, 0.09);
+/** Warm haze toward a low sun. */
+const SUNSET_HAZE = new Color3(0.95, 0.62, 0.42);
 
 /**
  * Sky, sun, image-based lighting, shadows and atmospheric fog.
@@ -31,8 +40,12 @@ export class Environment {
   readonly toSun: Vector3;
   private readonly probe: ReflectionProbe;
   private readonly sky: SkyMaterial;
+  private readonly fill: HemisphericLight;
+  private readonly scene: Scene;
+  private readonly dayFog = new Color3(WORLD.fog.color.r, WORLD.fog.color.g, WORLD.fog.color.b);
 
   constructor(scene: Scene, quality: QualityPreset) {
+    this.scene = scene;
     this.toSun = sunDirection(WORLD.sun.elevation, WORLD.sun.azimuth);
 
     this.sky = new SkyMaterial("sky", scene);
@@ -76,6 +89,7 @@ export class Environment {
     fill.intensity = 0.08;
     fill.diffuse = new Color3(0.6, 0.7, 0.9);
     fill.groundColor = new Color3(0.9, 0.9, 0.95);
+    this.fill = fill;
 
     this.shadows = new CascadedShadowGenerator(quality.shadowMapSize, this.sun);
     this.shadows.numCascades = quality.shadowCascades;
@@ -99,10 +113,40 @@ export class Environment {
     this.shadows.addShadowCaster(mesh, includeDescendants);
   }
 
-  /** Re-bake the sky lighting, e.g. after moving the sun for time of day. */
-  refreshSky(): void {
-    this.sky.sunPosition = this.toSun.scale(100);
+  /**
+   * Move the sun and set the light it and the sky give. Call `refreshSky()` afterwards for
+   * reflections and skylight to follow; that re-renders the probe, so do it every few seconds,
+   * not every frame.
+   */
+  /** Returns the camera exposure an adapted eye would use in this light. */
+  setSun(elevationDeg: number, azimuthDeg: number, light: Daylight = daylight(elevationDeg)): number {
+    this.toSun.copyFrom(sunDirection(elevationDeg, azimuthDeg));
     this.sun.direction = this.toSun.negate();
+    this.sun.position = this.toSun.scale(1500);
+    this.sky.sunPosition = this.toSun.scale(100);
+    this.sun.intensity = (WORLD.sun.intensity * light.sunLevel) / REFERENCE_SUN_LEVEL;
+    this.sun.diffuse.set(light.sunColor.r, light.sunColor.g, light.sunColor.b);
+    // Below the horizon the sun casts nothing; skipping it also skips the shadow maps.
+    this.sun.setEnabled(light.sunLevel > 1e-3);
+
+    // The sky probe darkens by itself as the sun sinks. The hemispheric fill stands in for the
+    // twilight glow after the scattering sky has gone dark.
+    const sky = light.skyLevel;
+    this.fill.intensity = 0.08 * Math.min(1, sky * 4) + 0.6 * light.twilight;
+    // The scattering model darkens the sky itself as the sun sinks; after sunset raise its
+    // exposure value as well so the sky goes on to twilight blue and then near black.
+    this.sky.luminance = lerp(0.3, 0.75, smoothstep(0, -6, elevationDeg));
+    const haze = smoothstep(12, 0, elevationDeg) * smoothstep(-4, 0, elevationDeg) * 0.45;
+    const fog = Color3.Lerp(this.dayFog, SUNSET_HAZE, haze).scale(Math.max(sky, 0.02));
+    const dusk = 1 - smoothstep(0.03, 0.5, sky);
+    fog.copyFrom(Color3.Lerp(fog, DUSK_FOG.scale(Math.max(sky, 0.02) * 4), dusk));
+    this.scene.fogColor.copyFrom(fog);
+    this.scene.clearColor.set(fog.r, fog.g, fog.b, 1);
+    return light.exposure;
+  }
+
+  /** Re-bake the sky lighting after moving the sun. */
+  refreshSky(): void {
     this.probe.cubeTexture.resetRefreshCounter();
   }
 }

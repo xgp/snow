@@ -28,12 +28,31 @@ export interface Trail {
   readonly points: TrailPoint[];
 }
 
+/** Where the playable run goes and how its pitch varies. */
+export interface PlayRunSpec {
+  /** Centreline x, m. The run is straight up the hill (+Z). */
+  x: number;
+  zBottom: number;
+  length: number;
+  width: number;
+  /** Relative steepness at evenly spaced points from bottom to top. */
+  steepness: readonly number[];
+}
+
+export interface PlayRun extends PlayRunSpec {
+  zTop: number;
+  halfWidth: number;
+  /** Groomed surface height along the centreline, one sample per PROFILE_STEP metres from the bottom. */
+  profile: Float32Array;
+}
+
 export interface TerrainOptions {
   seed: number;
   size: number;
   samples: number;
   relief: number;
   rockSlopeDeg: number;
+  playRun?: PlayRunSpec;
 }
 
 const TRAIL_NAMES = ["Corduroy", "Hare Run", "Old Mine", "Cornice", "Lift Line", "Ptarmigan"];
@@ -42,6 +61,12 @@ const TRAIL_SEGMENTS = 96;
 /** Radius of the low-pass filter that defines the groomed surface, m. */
 const GROOM_SMOOTHING = 70;
 const BASE_GRADE = 280; // m of transition from the flat base pad to natural slope
+const PROFILE_STEP = 1; // m between play run profile samples
+/** The run's surface is flat across out to this far past its edge, m, then blends into the hill. */
+const RUN_SHOULDER = 4;
+const RUN_BLEND = 30;
+/** Gap kept between other trails and the play run's edge, m: room for the tree wall. */
+const RUN_CLEARANCE = 28;
 
 export class TerrainData {
   readonly size: number;
@@ -53,6 +78,10 @@ export class TerrainData {
   readonly trailMask: Float32Array;
   readonly trails: Trail[];
   readonly base: { x: number; z: number; y: number; radius: number };
+  /** The run the player grooms, or null for a scenery-only mountain. */
+  readonly playRun: PlayRun | null;
+  /** Where the snowcat starts: the bottom of the play run facing uphill, or the base area. */
+  readonly spawn: { x: number; z: number; yaw: number };
   readonly rockSlopeDeg: number;
   minHeight = Infinity;
   maxHeight = -Infinity;
@@ -71,6 +100,11 @@ export class TerrainData {
     const baseZ = -this.half * 0.8;
     const base = { x: 0, z: baseZ, y: natural(0, baseZ), radius: 130 };
     this.base = base;
+    const run = opts.playRun;
+    this.playRun = run
+      ? { ...run, zTop: run.zBottom + run.length, halfWidth: run.width / 2, profile: new Float32Array(Math.floor(run.length / PROFILE_STEP) + 1) }
+      : null;
+    this.spawn = this.playRun ? { x: this.playRun.x, z: this.playRun.zBottom + 6, yaw: 0 } : { x: base.x, z: base.z, yaw: 0 };
     const graded = (x: number, z: number) => {
       const wb = smoothstep(base.radius + BASE_GRADE, base.radius, Math.hypot(x - base.x, z - base.z));
       return lerp(natural(x, z), base.y, wb);
@@ -113,6 +147,14 @@ export class TerrainData {
     if (mask > 0.6) return "groomed";
     if (mask > 0.15) return "packed";
     return "powder";
+  }
+
+  /** Height of the play run's surface at distance z along it (flat across the run). */
+  playRunHeightAt(z: number): number {
+    const run = this.playRun!;
+    const f = clamp((z - run.zBottom) / PROFILE_STEP, 0, run.profile.length - 1);
+    const i = Math.min(Math.floor(f), run.profile.length - 2);
+    return lerp(run.profile[i], run.profile[i + 1], f - i);
   }
 
   contains(x: number, z: number): boolean {
@@ -160,9 +202,60 @@ export class TerrainData {
         const x = lerp(xTop, xBottom, smoothstep(0, 1, t)) + amp * Math.sin(phase + t * Math.PI * 2 * freq) * Math.sin(Math.PI * t);
         points.push({ x, z, y: 0 });
       }
+      this.keepClearOfPlayRun(points, width, spread);
       trails.push({ name: TRAIL_NAMES[k % TRAIL_NAMES.length], difficulty: "blue", width, points });
     }
     return trails;
+  }
+
+  /**
+   * Bend a scenery trail around the play run so the run's tree walls are unbroken. The trail
+   * keeps to whichever side of the run it mostly runs on, easing back over 120 m past each end.
+   */
+  private keepClearOfPlayRun(points: TrailPoint[], width: number, spread: number): void {
+    const run = this.playRun;
+    if (!run) return;
+    const near = points.filter((p) => p.z > run.zBottom - 60 && p.z < run.zTop + 60);
+    const meanDx = near.length ? near.reduce((a, p) => a + p.x - run.x, 0) / near.length : spread;
+    const side = meanDx === 0 ? (spread >= 0 ? 1 : -1) : Math.sign(meanDx);
+    const edge = run.x + side * (run.halfWidth + width / 2 + RUN_CLEARANCE);
+    for (const p of points) {
+      const outside = p.z < run.zBottom ? run.zBottom - p.z : p.z > run.zTop ? p.z - run.zTop : 0;
+      const w = smoothstep(120, 0, outside);
+      if (w > 0 && side * (p.x - edge) < 0) p.x = lerp(p.x, edge, w);
+    }
+  }
+
+  /** Lay out the play run's centreline: the hill's drop shared out by the steepness pattern. */
+  private buildPlayRunProfile(groomed: Float32Array): void {
+    const run = this.playRun!;
+    const n = run.profile.length;
+    const k = run.steepness.length;
+    const steepnessAt = (u: number) => {
+      const f = clamp(u, 0, 1) * (k - 1);
+      const i = Math.min(Math.floor(f), k - 2);
+      const t = f - i;
+      return lerp(run.steepness[i], run.steepness[i + 1], (1 - Math.cos(Math.PI * t)) / 2);
+    };
+    const cumulative = new Float32Array(n);
+    for (let s = 1; s < n; s++) cumulative[s] = cumulative[s - 1] + steepnessAt((s - 0.5) / (n - 1)) * PROFILE_STEP;
+    const y0 = this.sample(groomed, run.x, run.zBottom);
+    const y1 = this.sample(groomed, run.x, run.zTop);
+    for (let s = 0; s < n; s++) run.profile[s] = y0 + ((y1 - y0) * cumulative[s]) / cumulative[n - 1];
+  }
+
+  /** Blend weight of the play run's surface and its groomed mask at (x, z). */
+  private playRunWeights(x: number, z: number): { surface: number; mask: number } {
+    const run = this.playRun;
+    if (!run) return { surface: 0, mask: 0 };
+    const dx = Math.abs(x - run.x);
+    const flat = run.halfWidth + RUN_SHOULDER;
+    const ends = (pad: number, blend: number) =>
+      smoothstep(run.zBottom - pad - blend, run.zBottom - pad, z) * smoothstep(run.zTop + pad + blend, run.zTop + pad, z);
+    return {
+      surface: smoothstep(flat + RUN_BLEND, flat, dx) * ends(12, RUN_BLEND),
+      mask: smoothstep(flat, run.halfWidth + 1, dx) * ends(6, 3),
+    };
   }
 
   /**
@@ -186,6 +279,12 @@ export class TerrainData {
       for (const p of trail.points) p.y = this.sample(groomedSurface, p.x, p.z);
       trail.difficulty = rateTrail(trail);
     }
+    if (this.playRun) this.buildPlayRunProfile(groomedSurface);
+    const runTarget = (z: number) => {
+      const run = this.playRun!;
+      // Past its ends the run follows the groomed surface; along it, the designed profile.
+      return z < run.zBottom || z > run.zTop ? this.sample(groomedSurface, run.x, z) : this.playRunHeightAt(z);
+    };
 
     for (let j = 0; j < n; j++) {
       const z = -this.half + j * this.cell;
@@ -204,7 +303,10 @@ export class TerrainData {
         const db = Math.hypot(x - this.base.x, z - this.base.z);
         mask = Math.max(mask, smoothstep(this.base.radius, this.base.radius - 20, db));
 
-        const h = lerp(raw[idx], groomedSurface[idx], wMax);
+        let h = lerp(raw[idx], groomedSurface[idx], wMax);
+        const run = this.playRunWeights(x, z);
+        if (run.surface > 0) h = lerp(h, runTarget(z), run.surface);
+        mask = Math.max(mask, run.mask);
         this.heights[idx] = h;
         this.trailMask[idx] = mask;
         if (h < this.minHeight) this.minHeight = h;

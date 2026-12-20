@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { TerrainData } from "../src/world/terrainData";
 import { createSimplex2D } from "../src/util/noise";
+import { WORLD } from "../src/config/world";
 
 const terrain = new TerrainData({ seed: 1337, size: 2048, samples: 129, relief: 620, rockSlopeDeg: 42 });
+const withRun = new TerrainData({ seed: 1337, size: 2048, samples: 257, relief: 620, rockSlopeDeg: 48, playRun: WORLD.playRun });
 
 describe("noise", () => {
   it("is deterministic for a seed and stays in range", () => {
@@ -59,5 +61,41 @@ describe("terrain", () => {
   it("flattens the base area", () => {
     const b = terrain.base;
     expect(terrain.slopeDegAt(b.x, b.z)).toBeLessThan(3);
+  });
+});
+
+describe("play run", () => {
+  const run = withRun.playRun!;
+  const along: number[] = [];
+  for (let z = run.zBottom + 5; z <= run.zTop - 5; z += 2) along.push(withRun.slopeDegAt(run.x, z));
+
+  it("has flatter and steeper sections and stays under 30°", () => {
+    expect(Math.max(...along)).toBeLessThan(30);
+    expect(Math.max(...along)).toBeGreaterThan(18);
+    expect(Math.min(...along)).toBeLessThan(6);
+  });
+
+  it("is flat across its width", () => {
+    for (let z = run.zBottom + 10; z < run.zTop; z += 37) {
+      const left = withRun.heightAt(run.x - run.halfWidth, z);
+      const right = withRun.heightAt(run.x + run.halfWidth, z);
+      expect(Math.abs(left - right)).toBeLessThan(0.05);
+    }
+  });
+
+  it("is groomed inside and leaves room for a tree wall beside it", () => {
+    expect(withRun.surfaceAt(run.x, (run.zBottom + run.zTop) / 2)).toBe("groomed");
+    for (const trail of withRun.trails) {
+      for (const p of trail.points) {
+        if (p.z < run.zBottom - 10 || p.z > run.zTop + 10) continue;
+        expect(Math.abs(p.x - run.x) - trail.width / 2).toBeGreaterThan(run.halfWidth + 10);
+      }
+    }
+  });
+
+  it("starts the snowcat at the bottom of the run facing uphill", () => {
+    expect(withRun.spawn.z).toBeGreaterThan(run.zBottom);
+    expect(withRun.spawn.z).toBeLessThan(run.zBottom + 15);
+    expect(withRun.spawn.yaw).toBe(0);
   });
 });

@@ -103,6 +103,16 @@ export function contactForce(c: ContactInput): ContactForce {
   return { long, lat, sliding };
 }
 
+/**
+ * Normal load on a contact over loose snow lying on firm ground (`onSnow` and `onGround` are the
+ * suspension forces with the track on top of each). The loose snow pushes back until it reaches
+ * its bearing capacity (`cap`); past that it gives way and the track sinks toward the firm
+ * ground, which always holds.
+ */
+export function snowSupportedLoad(onSnow: number, onGround: number, cap: number): number {
+  return Math.max(onGround, Math.min(onSnow, cap));
+}
+
 /** Drive force one track can deliver at a ground speed, limited by motor force and engine power. */
 export function trackDriveLimit(maxTractiveForce: number, power: number, speed: number): number {
   const perTrackForce = maxTractiveForce / 2;
@@ -111,29 +121,31 @@ export function trackDriveLimit(maxTractiveForce: number, power: number, speed: 
 }
 
 /**
- * Left and right track speeds from joystick inputs, as a hydrostatic groomer does it:
- * throttle sets the mean track speed, steer adds a difference. Steering with the throttle
- * centred counter-rotates the tracks for a pivot turn.
+ * Track speed commanded by one throttle, as a groomer's hydrostatic drive does it: each throttle
+ * sets its own track's belt speed. Forward travel scales to the forward top speed, back travel to
+ * the (lower) reverse top speed. Both throttles forward drives straight, one forward and one back
+ * pivots the machine on the spot.
+ *
+ * @param throttle -1 full back … +1 full forward
  */
-export function trackSpeeds(
-  throttle: number,
-  steer: number,
-  maxForward: number,
-  maxReverse: number,
-  maxSteer: number,
-): { left: number; right: number } {
-  const v = throttle >= 0 ? throttle * maxForward : throttle * maxReverse;
-  // Steering in reverse feels natural when the machine turns the way the stick points.
-  const d = steer * maxSteer * (v < -0.1 ? -1 : 1);
-  let left = v + d;
-  let right = v - d;
-  const limit = Math.max(Math.abs(left), Math.abs(right));
-  const cap = v >= 0 ? maxForward : maxReverse;
-  if (limit > cap) {
-    left *= cap / limit;
-    right *= cap / limit;
-  }
-  return { left, right };
+export function trackCommand(throttle: number, maxForward: number, maxReverse: number): number {
+  const t = throttle > 1 ? 1 : throttle < -1 ? -1 : throttle;
+  return t >= 0 ? t * maxForward : t * maxReverse;
+}
+
+/** Move `current` toward `target` by at most `rate·dt`: the pump swash plates cannot jump. */
+export function slewToward(current: number, target: number, rate: number, dt: number): number {
+  const step = rate * dt;
+  return current + clampAbs(target - current, step);
+}
+
+/**
+ * Force the shovel's load puts on the machine, N, along its direction of travel (negative opposes
+ * forward motion). The pile slides over the snow with friction coefficient `mu`; the force is
+ * smoothed through zero speed so a stopped machine is not jerked back and forth.
+ */
+export function shovelResistance(loadMass: number, speed: number, mu: number, gravity: number): number {
+  return -mu * loadMass * gravity * Math.tanh(speed / 0.2);
 }
 
 function clampAbs(x: number, limit: number): number {

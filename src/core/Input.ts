@@ -3,35 +3,72 @@ import { clamp } from "../util/noise";
 /**
  * Driver controls, read from keyboard, mouse and gamepad and combined into one state.
  *
- * Keyboard and gamepad map onto the same controls a groomer driver uses: one joystick for
- * speed and steering, plus blade and tiller switches.
+ * The groomer has two throttle sticks, one per track, that spring back to the centre when let
+ * go. Steering is only by running the tracks at different speeds. A separate switch moves the
+ * front shovel up and down.
  */
 export interface DriveControls {
-  /** -1 full reverse … +1 full forward. */
-  throttle: number;
-  /** -1 left … +1 right. */
-  steer: number;
-  /** -1 lower … +1 raise. */
-  blade: number;
-  parkingBrake: boolean;
+  /** Left track throttle: -1 full back … +1 full forward. */
+  left: number;
+  /** Right track throttle: -1 full back … +1 full forward. */
+  right: number;
+  /** Shovel switch: -1 lower, 0 hold, +1 raise. */
+  shovel: number;
 }
 
-type ActionKey = "toggleTiller" | "toggleCamera" | "toggleLights" | "cycleSnowfall" | "reset" | "help" | "inspector";
+type ActionKey = "toggleCamera" | "toggleLights" | "cycleSnowfall" | "reset" | "help" | "inspector";
 
 const ACTION_BINDINGS: Record<string, ActionKey> = {
-  KeyR: "toggleTiller",
-  KeyC: "toggleCamera",
-  KeyL: "toggleLights",
+  KeyV: "toggleCamera",
+  KeyX: "toggleLights",
   KeyN: "cycleSnowfall",
   KeyT: "reset",
   KeyH: "help",
   F1: "inspector",
 };
 
+/** Keys that move the throttles and the shovel. */
+export const DRIVE_KEYS = {
+  leftForward: "KeyQ",
+  leftBack: "KeyZ",
+  rightForward: "KeyE",
+  rightBack: "KeyC",
+  shovelUp: "KeyW",
+  shovelDown: "KeyS",
+} as const;
+
+/** Rates at which a throttle stick moves toward the key's position, per second. */
+const STICK_PUSH_RATE = 2.5;
+/** Springs pull the stick back to centre faster than a hand pushes it. */
+const STICK_RETURN_RATE = 4;
+
+/** Where each stick and the shovel switch are pushed, from the keys held down. */
+export function keyboardTargets(isDown: (code: string) => boolean): DriveControls {
+  const K = DRIVE_KEYS;
+  const axis = (plus: string, minus: string) => (isDown(plus) ? 1 : 0) - (isDown(minus) ? 1 : 0);
+  return {
+    left: axis(K.leftForward, K.leftBack),
+    right: axis(K.rightForward, K.rightBack),
+    shovel: axis(K.shovelUp, K.shovelDown),
+  };
+}
+
+/**
+ * Move a spring-centred stick toward its target. Keys are digital, so this makes the stick
+ * travel like a hand pushing it, and spring back to centre when released.
+ */
+export function moveStick(current: number, target: number, dt: number): number {
+  const returning = Math.abs(target) < Math.abs(current) || Math.sign(target) !== Math.sign(current);
+  const rate = (returning ? STICK_RETURN_RATE : STICK_PUSH_RATE) * dt;
+  return current + clamp(target - current, -rate, rate);
+}
+
 export class Input {
-  readonly controls: DriveControls = { throttle: 0, steer: 0, blade: 0, parkingBrake: false };
-  /** Mouse/stick look delta accumulated since the last frame, radians. */
+  readonly controls: DriveControls = { left: 0, right: 0, shovel: 0 };
+  /** Mouse look delta accumulated since the last frame, radians. */
   readonly look = { yaw: 0, pitch: 0 };
+  /** When false the throttles and shovel read as released (menus, result screen). */
+  enabled = true;
 
   private readonly keys = new Set<string>();
   private readonly pressed = new Set<ActionKey>();
@@ -66,35 +103,40 @@ export class Input {
     return this.pressed.delete(action);
   }
 
+  /** Forget queued key presses, e.g. when a menu closes. */
+  clearPressed(): void {
+    this.pressed.clear();
+  }
+
   /** Read devices and update controls. Call once per rendered frame. */
   update(dt: number): void {
-    const k = (code: string) => this.keys.has(code);
-    let throttleTarget = (k("KeyW") || k("ArrowUp") ? 1 : 0) - (k("KeyS") || k("ArrowDown") ? 1 : 0);
-    let steerTarget = (k("KeyD") || k("ArrowRight") ? 1 : 0) - (k("KeyA") || k("ArrowLeft") ? 1 : 0);
-    let blade = (k("KeyE") ? 1 : 0) - (k("KeyQ") ? 1 : 0);
-    let brake = k("Space");
+    const target = keyboardTargets((code) => this.keys.has(code));
+    let leftDirect: number | null = null;
+    let rightDirect: number | null = null;
 
+    // Gamepad: left stick Y is the left throttle, right stick Y the right one; triggers move the shovel.
     const pad = navigator.getGamepads?.().find((g) => g?.connected) ?? null;
     if (pad) {
       const dead = (v: number) => (Math.abs(v) < 0.12 ? 0 : (v - Math.sign(v) * 0.12) / 0.88);
-      const ly = dead(-pad.axes[1]);
-      const lx = dead(pad.axes[0]);
-      if (ly !== 0) throttleTarget = ly;
-      if (lx !== 0) steerTarget = lx;
+      const ly = dead(-(pad.axes[1] ?? 0));
+      const ry = dead(-(pad.axes[3] ?? 0));
+      if (ly !== 0) leftDirect = ly;
+      if (ry !== 0) rightDirect = ry;
       const rt = pad.buttons[7]?.value ?? 0;
       const lt = pad.buttons[6]?.value ?? 0;
-      if (rt > 0.1 || lt > 0.1) blade = rt - lt;
-      if (pad.buttons[0]?.pressed) brake = true;
-      this.look.yaw += dead(pad.axes[2] ?? 0) * 2.2 * dt;
-      this.look.pitch += dead(pad.axes[3] ?? 0) * 1.6 * dt;
+      if (rt > 0.1 || lt > 0.1) target.shovel = Math.sign(rt - lt);
     }
 
-    // Keyboard is digital; ease toward the target so it behaves like a joystick being pushed.
-    const ease = (cur: number, target: number, rate: number) => cur + clamp(target - cur, -rate * dt, rate * dt);
-    this.controls.throttle = ease(this.controls.throttle, throttleTarget, 2.5);
-    this.controls.steer = ease(this.controls.steer, steerTarget, 4);
-    this.controls.blade = blade;
-    this.controls.parkingBrake = brake;
+    if (!this.enabled) {
+      target.left = 0;
+      target.right = 0;
+      target.shovel = 0;
+      leftDirect = rightDirect = null;
+    }
+    // An analogue stick is already a stick; keys need easing to behave like one.
+    this.controls.left = leftDirect ?? moveStick(this.controls.left, target.left, dt);
+    this.controls.right = rightDirect ?? moveStick(this.controls.right, target.right, dt);
+    this.controls.shovel = target.shovel;
   }
 
   /** Take the look delta and reset it. */

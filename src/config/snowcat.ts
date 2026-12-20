@@ -8,10 +8,10 @@ import { GRAVITY } from "./physics";
  * the middle of the track footprint when the vehicle rests on flat ground.
  */
 export const SNOWCAT = {
-  /** Operating mass with blade, tiller, fuel and driver, kg. */
+  /** Operating mass with shovel, fuel and driver, kg. */
   mass: 9600,
-  /** Centre of mass in the local frame, m. Slightly rear-biased: the tiller hangs off the back. */
-  centerOfMass: { x: 0, y: 1.05, z: -0.25 },
+  /** Centre of mass in the local frame, m. About mid-track: the front shovel balances the rear engine. */
+  centerOfMass: { x: 0, y: 1.05, z: 0 },
   /** Bounding dimensions used to approximate the inertia tensor, m. */
   inertiaBox: { width: 4.0, height: 2.4, length: 6.0 },
 
@@ -24,11 +24,10 @@ export const SNOWCAT = {
   },
 
   drive: {
-    /** Hydrostatic top speed forward / reverse, m/s. */
-    maxSpeedForward: 6.4, // ≈ 23 km/h
+    /** Hydrostatic top speed forward / reverse, m/s. 25 km/h is the story's figure and the top of the range for groomers. */
+    maxSpeedForward: 25 / 3.6,
+    /** Reverse is slower on hydrostatic groomers, roughly 15 km/h. */
     maxSpeedReverse: 4.0,
-    /** Extra track speed difference available for steering, m/s per track. */
-    maxSteerSpeed: 1.8,
     /** Maximum tractive force the hydrostatic motors can produce across both tracks, N. */
     maxTractiveForce: 90_000,
     /** Time constant of the hydrostatic speed controller, s. Smaller is stiffer. */
@@ -39,7 +38,7 @@ export const SNOWCAT = {
     integralLimit: 3,
     /** Time constant of lateral grip before the track slides, s. */
     lateralResponse: 0.06,
-    /** Joystick slew rate: how fast the commanded speed follows the stick, (m/s)/s. */
+    /** Pump slew rate: how fast the commanded track speed follows its throttle, (m/s)/s. */
     commandSlew: 4.0,
   },
 
@@ -73,12 +72,23 @@ export const SNOWCAT = {
   /** Driver's eye position in the local frame, m. Groomers have a centre seat. */
   driverEye: { x: 0, y: 2.62, z: 0.55 },
 
-  blade: {
-    /** Blade travel relative to its lowest position, m. */
-    travel: 0.9,
-    /** Lift used when driving between jobs, low enough to see over, m. */
-    carryHeight: 0.25,
-    raiseSpeed: 0.35, // m/s
+  /**
+   * Front shovel (a groomer's blade). Heights are of the cutting edge (the tooth tips) in the
+   * vehicle frame, where y = 0 is the snow under the tracks. Groomer blades are 5–6 m wide.
+   */
+  shovel: {
+    width: 5.4,
+    /** Height of the blade face, m. */
+    height: 1.2,
+    /** Cutting edge position ahead of the track centre, m. */
+    edgeZ: 3.6,
+    /** Lowest and highest cutting edge height, m. Below zero the shovel digs. */
+    minEdge: -0.2,
+    maxEdge: 0.9,
+    /** Edge height at the start: carried just clear of the snow. */
+    startEdge: 0.25,
+    /** Hydraulic lift speed, m/s. The story asks for a slow shovel. */
+    raiseSpeed: 0.2,
   },
 } as const;
 
