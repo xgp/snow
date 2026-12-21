@@ -152,10 +152,12 @@ export class SnowCatModel {
     add(box(scene, "console-left", 0.28, 0.64, 0.36, interior, root, new Vector3(-0.47, consoleTop - 0.32, consoleZ)));
     const panel = new TransformNode("shovel-buttons", scene);
     panel.parent = root;
-    panel.position = new Vector3(-0.45, consoleTop + 0.005, consoleZ + 0.11);
+    panel.position = new Vector3(-0.45, consoleTop + 0.018, consoleZ + 0.11); // clears the tilt
     panel.rotation.x = -0.35; // raise the far edge so the buttons face the driver
-    this.buttonUp = shovelButton(scene, panel, "shovel-up", +1, 0.045);
-    this.buttonDown = shovelButton(scene, panel, "shovel-down", -1, -0.04);
+    // Side by side across the panel, so the tilt can't sink one button below the console top
+    // or hide it behind the other.
+    this.buttonUp = shovelButton(scene, panel, "shovel-up", +1, -0.062);
+    this.buttonDown = shovelButton(scene, panel, "shovel-down", -1, 0.062);
 
     // Roof light bar and headlights.
     add(box(scene, "light-bar", 1.9, 0.12, 0.15, darkSteel, root, new Vector3(0, cab.y1 + 0.2, cab.z1 - 0.05)));
@@ -272,7 +274,7 @@ function teeth(scene: Scene, width: number, material: PBRMaterial, parent: Trans
  * One rounded rectangular yellow button with an icon of the shovel and an arrow. Drawn into a
  * texture whose alpha cuts out the rounded corners.
  */
-function shovelButton(scene: Scene, parent: TransformNode, name: string, direction: 1 | -1, z: number): PBRMaterial {
+function shovelButton(scene: Scene, parent: TransformNode, name: string, direction: 1 | -1, x: number): PBRMaterial {
   const w = 256;
   const h = 160;
   const tex = new DynamicTexture(`${name}-tex`, { width: w, height: h }, scene, true);
@@ -336,7 +338,7 @@ function shovelButton(scene: Scene, parent: TransformNode, name: string, directi
   plane.material = mat;
   // Lie flat on the panel top, facing up and back toward the driver.
   plane.rotation.x = Math.PI / 2;
-  plane.position = new Vector3(0, 0.005, z);
+  plane.position = new Vector3(x, 0.005, 0);
   return mat;
 }
 

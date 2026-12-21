@@ -1,6 +1,6 @@
 import type { Difficulty, DifficultyId } from "../config/game";
 import type { EventBus, GameResult } from "../core/Events";
-import { formatTime } from "../story/Story";
+import { formatTime } from "../util/time";
 
 const STORY = `
 <p>It is late afternoon. You sit in the snowcat at the bottom of the run. The slope is covered in snow,
@@ -100,7 +100,7 @@ export class Screens {
         <p>${r.won ? "Smooth snow for the first skiers in the morning." : "The skiers will find mounds on the run tomorrow."}</p>
         <div class="stats">
           <div><b>${pct(r.smooth)}</b><span>smooth (target ${pct(r.target)})</span></div>
-          <div><b>${formatTime(r.elapsed)}</b><span>time on the run</span></div>
+          <div><b>${formatTime(r.elapsed, "elapsed")}</b><span>time on the run</span></div>
           <div><b>${label}</b><span>difficulty</span></div>
         </div>
         <p>${timeLine}</p>

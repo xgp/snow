@@ -2,6 +2,7 @@ import { GAME, type Difficulty, type DifficultyId } from "../config/game";
 import type { EventBus, GameResult } from "../core/Events";
 import type { SnowCatTelemetry } from "../vehicle/SnowCat";
 import type { DayPhase } from "../world/sunPath";
+import { formatTime } from "../util/time";
 
 /**
  * The storyline: groom the run before dark.
@@ -148,8 +149,3 @@ export class GroomingStory {
   }
 }
 
-/** m:ss */
-export function formatTime(seconds: number): string {
-  const s = Math.max(0, Math.ceil(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}

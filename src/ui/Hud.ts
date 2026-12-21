@@ -1,4 +1,4 @@
-import { formatTime } from "../story/Story";
+import { formatTime } from "../util/time";
 import type { SnowCatTelemetry } from "../vehicle/SnowCat";
 import type { DayPhase } from "../world/sunPath";
 
